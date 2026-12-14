@@ -1,0 +1,189 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Student enrollment</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#f8f9fa;color:#212529;font:15px/1.5 system-ui,sans-serif}
+main {max-width:1080px;margin:auto;padding:24px 16px}
+h1 {font-size:23px;margin:0 0 16px}
+h2 {font-size:17px;margin:0 0 12px}
+nav,#stats,form,header {display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+nav {gap:0;border-bottom:1px solid #dee2e6}
+button,input,select {font:inherit;border:1px solid #adb5bd;padding:6px 11px;background:white;color:inherit;border-radius:3px;max-width:100%}
+button {cursor:pointer}
+button:hover,th {background:#f1f3f5}
+nav button {background:transparent;border:1px solid transparent;border-radius:0}
+nav [aria-pressed=true] {background:white;border-color:#dee2e6;border-bottom:2px solid #285585;font-weight:600}
+#stats,section {margin-top:16px}
+#stats div,section {background:white;padding:16px;border:1px solid #dee2e6}
+#stats div {flex:1;color:#495057}
+strong {display:block;font-size:24px;color:#212529}
+label {display:grid;gap:4px;max-width:100%}
+form label {flex:1 1 200px}
+[type=submit] {background:#244e78;color:white;border-color:#244e78}
+[type=submit]:hover {background:#183755}
+header {justify-content:space-between;margin-bottom:14px;align-items:center}
+header h2 {margin:0}
+.scroll {overflow:auto}
+table {border-collapse:collapse;width:100%;text-align:left}
+td,th {border:1px solid #dee2e6;padding:8px 12px}
+td:last-child {white-space:nowrap}
+td button {padding:3px 9px;margin-right:6px}
+[role=alert],.delete {color:#ad2020}
+[role=alert]:not(:empty) {margin-top:10px}
+</style>
+<main>
+<h1>Student enrollment</h1>
+<nav aria-label="Records"></nav>
+<div id="stats"></div>
+<section id="editor">
+<h2 id="heading"></h2>
+<form></form>
+<div role="alert" id="error"></div>
+</section>
+<section>
+<header><h2 id="title"></h2><input type="search" placeholder="Search records" aria-label="Search records"></header>
+<div class="scroll"><table></table></div>
+<div role="alert" id="listError"></div>
+</section>
+</main>
+<script>
+const $ = selector => document.querySelector(selector)
+const views = {
+  enrollments: ['Enrollments','Enrollment',['student_id','course_id'],['roll_no','name','code','title','credits']],
+  students: ['Students','Student',['roll_no','name'],['roll_no','name']],
+  courses: ['Courses','Course',['code','title','credits'],['code','title','credits']],
+  'course-totals': ['Course totals',null,[],['code','title','credits','enrolled']],
+  workload: ['Student workload',null,[],['roll_no','name','courses','credits']]
+}
+const labels = {roll_no:'Roll number',name:'Student name',code:'Course code',title:'Course title',
+  credits:'Credits',student_id:'Student',course_id:'Course',courses:'Courses',enrolled:'Students'}
+let current = 'enrollments', data = {}
+function element(tag, text) {
+  const node = document.createElement(tag)
+  node.textContent = text
+  return node
+}
+async function api(path, method='GET', body) {
+  const response = await fetch('/api/'+path, {
+    method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+  })
+  const result = await response.json()
+  if (!response.ok) throw Error(result.error)
+  return result
+}
+function edit(record={}) {
+  const [,noun,fields] = views[current]
+  $('#editor').hidden = !noun
+  $('#error').textContent = ''
+  const form = $('form')
+  form.replaceChildren()
+  if (!noun) return
+  $('#heading').textContent = (record.id ? 'Edit ' : 'Add ') + noun.toLowerCase()
+  for (const field of fields) {
+    const label = element('label',labels[field])
+    const relation = {student_id:'students',course_id:'courses'}[field]
+    const input = document.createElement(relation ? 'select' : 'input')
+    if (relation) {
+      input.add(new Option('Select '+labels[field].toLowerCase(),''))
+      for (const item of data[relation]) {
+        const text = relation==='students' ? item.roll_no+' — '+item.name : item.code+' — '+item.title
+        input.add(new Option(text,item.id))
+      }
+    } else if (field==='credits') input.type='number'
+    input.name=field
+    input.required=true
+    input.value=record[field] ?? ''
+    label.append(input)
+    form.append(label)
+  }
+  const save=element('button',record.id ? 'Save changes' : 'Add '+noun.toLowerCase())
+  save.type='submit'
+  form.append(save)
+  if (record.id) {
+    const cancel=element('button','Cancel')
+    cancel.type='button'
+    cancel.onclick=()=>edit()
+    form.append(cancel)
+  }
+  form.onsubmit=async event=>{
+    event.preventDefault()
+    const body=Object.fromEntries(new FormData(form))
+    for (const key of ['credits','student_id','course_id']) if (key in body) body[key]=Number(body[key])
+    save.disabled=true
+    try {
+      if (record.id) await api(current+'/'+record.id,'PUT',body)
+      else await api(current,'POST',body)
+      $('input[type=search]').value=''
+      await refresh()
+    } catch(error) { $('#error').textContent=error.message }
+    finally { save.disabled=false }
+  }
+}
+function render() {
+  const [title,noun,,columns]=views[current]
+  $('#title').textContent=title
+  const table=$('table')
+  table.replaceChildren()
+  const head=table.createTHead().insertRow()
+  for (const field of columns) head.append(element('th',labels[field]))
+  if (noun) head.append(element('th','Actions'))
+  const tbody=table.createTBody()
+  const search=$('input[type=search]').value.trim().toLowerCase()
+  for (const item of data[current]) {
+    if (!columns.some(key=>String(item[key]).toLowerCase().includes(search))) continue
+    const row=tbody.insertRow()
+    for (const field of columns) row.insertCell().textContent=item[field]
+    if (!noun) continue
+    const update=element('button','Edit')
+    update.onclick=()=>{edit(item); $('form :first-child input, form select').focus()}
+    const remove=element('button','Delete')
+    remove.className='delete'
+    remove.onclick=async()=>{
+      if (!confirm('Delete this '+noun.toLowerCase()+'?')) return
+      try {
+        await api(current+'/'+item.id,'DELETE')
+        await refresh()
+      } catch(error) { $('#listError').textContent=error.message }
+    }
+    row.insertCell().append(update,remove)
+  }
+  if (!tbody.rows.length) {
+    const cell=tbody.insertRow().insertCell()
+    cell.colSpan=head.cells.length
+    cell.textContent='No matching records.'
+  }
+}
+function show(view) {
+  current=view
+  $('#listError').textContent=''
+  $('input[type=search]').value=''
+  for (const button of $('nav').children) button.setAttribute('aria-pressed',button.dataset.view===view)
+  edit()
+  render()
+}
+async function refresh() {
+  try {
+    const keys=['summary',...Object.keys(views)]
+    data=Object.fromEntries(await Promise.all(keys.map(async key=>[key,await api(key)])))
+    $('#stats').replaceChildren()
+    for (const [key,value] of Object.entries(data.summary)) {
+      const box=element('div',views[key][0])
+      box.append(element('strong',value))
+      $('#stats').append(box)
+    }
+    show(current)
+  } catch(error) { $('#listError').textContent=error.message }
+}
+for (const [key,[title]] of Object.entries(views)) {
+  const button=element('button',title)
+  button.dataset.view=key
+  button.onclick=()=>{if(data[key]) show(key)}
+  $('nav').append(button)
+}
+$('input[type=search]').oninput=()=>{if(data[current]) render()}
+refresh()
+</script>
+</html>
